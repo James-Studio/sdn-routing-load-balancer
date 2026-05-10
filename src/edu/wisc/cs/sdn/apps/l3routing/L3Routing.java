@@ -29,6 +29,24 @@ import net.floodlightcontroller.linkdiscovery.ILinkDiscoveryListener;
 import net.floodlightcontroller.linkdiscovery.ILinkDiscoveryService;
 import net.floodlightcontroller.routing.Link;
 
+// add new imports
+import net.floodlightcontroller.packet.Ethernet;
+import edu.wisc.cs.sdn.apps.util.SwitchCommands;
+import org.openflow.protocol.OFMatch;
+
+import java.util.HashSet;
+import java.util.LinkedList;
+import java.util.Queue;
+import java.util.Set;
+
+import org.openflow.protocol.action.OFAction;
+import org.openflow.protocol.action.OFActionOutput;
+import org.openflow.protocol.instruction.OFInstruction;
+import org.openflow.protocol.instruction.OFInstructionApplyActions;
+import org.openflow.util.HexString;
+import net.floodlightcontroller.util.MACAddress;
+
+
 public class L3Routing implements IFloodlightModule, IOFSwitchListener, 
 		ILinkDiscoveryListener, IDeviceListener, IL3Routing
 {
@@ -119,6 +137,114 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
     private Collection<Link> getLinks()
     { return linkDiscProv.getLinks().keySet(); }
 
+	private void routeBuild()
+	{
+		Collection<Host> hosts = this.getHosts();
+		Collection<Link> links = this.getLinks();
+		Map<Long, IOFSwitch> switches = this.getSwitches();
+
+		for (Host host : hosts) 
+		{
+			removeHostRules(host, switches);
+			
+			if (!host.isAttachedToSwitch())
+			{
+				continue;
+			}
+
+			installHostRules(host, switches, links);
+		}
+	}
+
+	private void removeHostRules(Host host, Map<Long, IOFSwitch> switches) 
+	{
+		OFMatch m = new OFMatch();
+		m.setDataLayerType(Ethernet.TYPE_IPv4);
+		m.setDataLayerDestination(MACAddress.valueOf(host.getMACAddress()).toBytes());
+
+
+		for (IOFSwitch sw : switches.values())
+		{
+			SwitchCommands.removeRules(sw, this.table, m);
+		}
+	}
+
+	private void installHostRules(Host dest, Map<Long, IOFSwitch> switches, Collection<Link> links)
+	{
+		Map<Long, Integer> outPort = new HashMap<Long, Integer>();
+
+		if (dest.getSwitch() == null || dest.getPort() == null)
+		{
+			return;
+		}
+
+		long dSwitchID = dest.getSwitch().getId();
+		int dPort = dest.getPort();
+
+		Queue<Long> dq = new LinkedList<Long>();
+		Set<Long> visited = new HashSet<Long>();
+
+		visited.add(dSwitchID);
+		dq.add(dSwitchID);
+		outPort.put(dSwitchID, dPort);
+
+		while (!dq.isEmpty())
+		{
+			long cur = dq.remove();
+
+			for (Link l : links)
+			{
+				long src = l.getSrc();
+				long dst = l.getDst();
+
+				if (dst != cur)
+				{
+					continue;
+				}
+
+				if (visited.contains(src))
+				{
+					continue;
+				}
+
+				visited.add(src);
+				dq.add(src);
+
+				outPort.put(src, l.getSrcPort());
+			}
+		}
+
+		for (Map.Entry<Long, Integer> entry : outPort.entrySet()) 
+		{
+			long switchId = entry.getKey();
+			int port = entry.getValue();
+
+			IOFSwitch sw = switches.get(switchId);
+			if (sw == null) 
+			{
+				continue;
+			}
+
+			OFMatch m = new OFMatch();
+			m.setDataLayerType(Ethernet.TYPE_IPv4);
+			m.setDataLayerDestination(MACAddress.valueOf(dest.getMACAddress()).toBytes());
+
+			
+			List<OFAction> act = new ArrayList<OFAction>();
+			act.add(new OFActionOutput((short) port));
+			
+			List<OFInstruction> inst = new ArrayList<OFInstruction>();
+    		inst.add(new OFInstructionApplyActions(act));
+			SwitchCommands.installRule(
+				sw,
+				this.table,
+				SwitchCommands.DEFAULT_PRIORITY,
+				m,
+				inst
+			);
+		}
+	}
+
     /**
      * Event handler called when a host joins the network.
      * @param device information about the host
@@ -135,7 +261,7 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 			
 			/*****************************************************************/
 			/* TODO: Update routing: add rules to route to new host          */
-			
+			this.routeBuild();
 			/*****************************************************************/
 		}
 	}
@@ -159,7 +285,9 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 		
 		/*********************************************************************/
 		/* TODO: Update routing: remove rules to route to host               */
-		
+		removeHostRules(host, this.getSwitches());
+		this.knownHosts.remove(device);
+		this.routeBuild();
 		/*********************************************************************/
 	}
 
@@ -187,7 +315,8 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 		
 		/*********************************************************************/
 		/* TODO: Update routing: change rules to route to host               */
-		
+		this.knownHosts.put(device, host);
+		this.routeBuild();
 		/*********************************************************************/
 	}
 	
@@ -203,7 +332,7 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 		
 		/*********************************************************************/
 		/* TODO: Update routing: change routing rules for all hosts          */
-
+		this.routeBuild();
 		/*********************************************************************/
 	}
 
@@ -219,7 +348,7 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 		
 		/*********************************************************************/
 		/* TODO: Update routing: change routing rules for all hosts          */
-		
+		this.routeBuild();
 		/*********************************************************************/
 	}
 
@@ -250,7 +379,7 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 		
 		/*********************************************************************/
 		/* TODO: Update routing: change routing rules for all hosts          */
-		
+		this.routeBuild();
 		/*********************************************************************/
 	}
 

@@ -82,7 +82,7 @@ if __name__ == '__main__':
 
     # Create network
     if (len(sys.argv) != 2):
-        print 'Specify topology single, tree, linear, assign1, or triangle'
+        print ('Specify topology single, tree, linear, assign1, or triangle')
         sys.exit(1)
     topoName = sys.argv[1]
     topoParts = topoName.split(',')
@@ -103,7 +103,7 @@ if __name__ == '__main__':
     elif (topoParts[0] == "triangle"):
         topo = TriangleTopo()
     else:
-        print 'Unknown topology'
+        print ('Unknown topology')
         sys.exit(1) 
 
     net = Mininet(topo=topo, autoSetMacs=True, controller=RemoteController,
