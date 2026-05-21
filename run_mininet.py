@@ -1,7 +1,5 @@
 #!/usr/bin/env python
-"""
-Custom topologies for CS640, Fall 2014, Programming Assignment 3
-"""
+"""Custom Mininet topologies for the Floodlight SDN demos."""
 
 import sys
 from mininet.cli import CLI
@@ -118,4 +116,3 @@ if __name__ == '__main__':
     CLI( net )
     stophttp()
     net.stop()
-

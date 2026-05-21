@@ -29,7 +29,6 @@ import net.floodlightcontroller.linkdiscovery.ILinkDiscoveryListener;
 import net.floodlightcontroller.linkdiscovery.ILinkDiscoveryService;
 import net.floodlightcontroller.routing.Link;
 
-// add new imports
 import net.floodlightcontroller.packet.Ethernet;
 import edu.wisc.cs.sdn.apps.util.SwitchCommands;
 import org.openflow.protocol.OFMatch;
@@ -43,7 +42,6 @@ import org.openflow.protocol.action.OFAction;
 import org.openflow.protocol.action.OFActionOutput;
 import org.openflow.protocol.instruction.OFInstruction;
 import org.openflow.protocol.instruction.OFInstructionApplyActions;
-import org.openflow.util.HexString;
 import net.floodlightcontroller.util.MACAddress;
 
 
@@ -88,10 +86,6 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
         
         this.knownHosts = new ConcurrentHashMap<IDevice,Host>();
         
-        /*********************************************************************/
-        /* TODO: Initialize other class variables, if necessary              */
-        
-        /*********************************************************************/
 	}
 
 	/**
@@ -106,10 +100,6 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 		this.linkDiscProv.addListener(this);
 		this.deviceProv.addListener(this);
 		
-		/*********************************************************************/
-		/* TODO: Perform other tasks, if necessary                           */
-		
-		/*********************************************************************/
 	}
 	
 	/**
@@ -235,10 +225,12 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 			
 			List<OFInstruction> inst = new ArrayList<OFInstruction>();
     		inst.add(new OFInstructionApplyActions(act));
+			short lp = (short) SwitchCommands.DEFAULT_PRIORITY;
+
 			SwitchCommands.installRule(
 				sw,
 				this.table,
-				SwitchCommands.DEFAULT_PRIORITY,
+				lp,
 				m,
 				inst
 			);
@@ -259,10 +251,7 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 			log.info(String.format("Host %s added", host.getName()));
 			this.knownHosts.put(device, host);
 			
-			/*****************************************************************/
-			/* TODO: Update routing: add rules to route to new host          */
 			this.routeBuild();
-			/*****************************************************************/
 		}
 	}
 
@@ -283,12 +272,9 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 		log.info(String.format("Host %s is no longer attached to a switch", 
 				host.getName()));
 		
-		/*********************************************************************/
-		/* TODO: Update routing: remove rules to route to host               */
 		removeHostRules(host, this.getSwitches());
 		this.knownHosts.remove(device);
 		this.routeBuild();
-		/*********************************************************************/
 	}
 
 	/**
@@ -313,11 +299,8 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 		log.info(String.format("Host %s moved to s%d:%d", host.getName(),
 				host.getSwitch().getId(), host.getPort()));
 		
-		/*********************************************************************/
-		/* TODO: Update routing: change rules to route to host               */
 		this.knownHosts.put(device, host);
 		this.routeBuild();
-		/*********************************************************************/
 	}
 	
     /**
@@ -330,10 +313,7 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 		IOFSwitch sw = this.floodlightProv.getSwitch(switchId);
 		log.info(String.format("Switch s%d added", switchId));
 		
-		/*********************************************************************/
-		/* TODO: Update routing: change routing rules for all hosts          */
 		this.routeBuild();
-		/*********************************************************************/
 	}
 
 	/**
@@ -346,10 +326,7 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 		IOFSwitch sw = this.floodlightProv.getSwitch(switchId);
 		log.info(String.format("Switch s%d removed", switchId));
 		
-		/*********************************************************************/
-		/* TODO: Update routing: change routing rules for all hosts          */
 		this.routeBuild();
-		/*********************************************************************/
 	}
 
 	/**
@@ -377,10 +354,7 @@ public class L3Routing implements IFloodlightModule, IOFSwitchListener,
 			}
 		}
 		
-		/*********************************************************************/
-		/* TODO: Update routing: change routing rules for all hosts          */
 		this.routeBuild();
-		/*********************************************************************/
 	}
 
 	/**

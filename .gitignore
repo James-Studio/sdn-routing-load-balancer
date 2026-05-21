@@ -1,2 +1,6 @@
-bin
+bin/
 *.jar
+.DS_Store
+
+# Local Floodlight dependency checkout used by build.xml.
+floodlight-plus/

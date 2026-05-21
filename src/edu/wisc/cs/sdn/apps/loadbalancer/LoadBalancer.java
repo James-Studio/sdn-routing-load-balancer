@@ -32,6 +32,24 @@ import net.floodlightcontroller.devicemanager.internal.DeviceManagerImpl;
 import net.floodlightcontroller.packet.Ethernet;
 import net.floodlightcontroller.util.MACAddress;
 
+import java.util.List;
+
+import org.openflow.protocol.OFMatch;
+import org.openflow.protocol.OFPort;
+import org.openflow.protocol.action.OFAction;
+import org.openflow.protocol.action.OFActionOutput;
+import org.openflow.protocol.instruction.OFInstruction;
+import org.openflow.protocol.instruction.OFInstructionApplyActions;
+import org.openflow.protocol.instruction.OFInstructionGotoTable;
+
+import net.floodlightcontroller.packet.ARP;
+import net.floodlightcontroller.packet.IPv4;
+import net.floodlightcontroller.packet.TCP;
+
+import org.openflow.protocol.OFOXMFieldType;
+import org.openflow.protocol.action.OFActionSetField;
+
+import edu.wisc.cs.sdn.apps.util.SwitchCommands;
 public class LoadBalancer implements IFloodlightModule, IOFSwitchListener,
 		IOFMessageListener
 {
@@ -94,10 +112,6 @@ public class LoadBalancer implements IFloodlightModule, IOFSwitchListener,
         this.deviceProv = context.getServiceImpl(IDeviceService.class);
         this.l3RoutingApp = context.getServiceImpl(IL3Routing.class);
         
-        /*********************************************************************/
-        /* TODO: Initialize other class variables, if necessary              */
-        
-        /*********************************************************************/
 	}
 
 	/**
@@ -111,30 +125,76 @@ public class LoadBalancer implements IFloodlightModule, IOFSwitchListener,
 		this.floodlightProv.addOFSwitchListener(this);
 		this.floodlightProv.addOFMessageListener(OFType.PACKET_IN, this);
 		
-		/*********************************************************************/
-		/* TODO: Perform other tasks, if necessary                           */
-		
-		/*********************************************************************/
 	}
 	
 	/**
      * Event handler called when a switch joins the network.
      * @param DPID for the switch
      */
+	private List<OFInstruction> getContInstructions()
+	{
+		OFActionOutput contAction = new OFActionOutput(OFPort.OFPP_CONTROLLER);
+
+		List<OFAction> actions = new ArrayList<OFAction>();
+		actions.add(contAction);
+
+		List<OFInstruction> instructions = new ArrayList<OFInstruction>();
+		instructions.add(new OFInstructionApplyActions(actions));
+
+		return instructions;
+	}
+
 	@Override
 	public void switchAdded(long switchId) 
 	{
 		IOFSwitch sw = this.floodlightProv.getSwitch(switchId);
 		log.info(String.format("Switch s%d added", switchId));
 		
-		/*********************************************************************/
-		/* TODO: Install rules to send:                                      */
-		/*       (1) packets from new connections to each virtual load       */
-		/*       balancer IP to the controller                               */
-		/*       (2) ARP packets to the controller, and                      */
-		/*       (3) all other packets to the next rule table in the switch  */
-		
-		/*********************************************************************/
+		byte tlb = this.table;
+		short lp = (short) SwitchCommands.DEFAULT_PRIORITY;
+
+		for (LoadBalancerInstance instance : this.instances.values())
+		{
+			// ARP match rule
+			OFMatch arpM = new OFMatch();
+			arpM.setDataLayerType(Ethernet.TYPE_ARP);
+
+			SwitchCommands.installRule(
+				sw,
+				tlb,
+				lp,
+				arpM,
+				getContInstructions()
+			);
+
+			// TCP match rule
+			OFMatch tcpM = new OFMatch();
+			tcpM.setDataLayerType(Ethernet.TYPE_IPv4);
+			tcpM.setNetworkProtocol(IPv4.PROTOCOL_TCP);
+			tcpM.setNetworkDestination(instance.getVirtualIP());
+
+			SwitchCommands.installRule(
+				sw,
+				tlb,
+				lp,
+				tcpM,
+				getContInstructions()
+			);
+		}
+
+		// default match (for all other packets, go to the L3 routing table)
+		OFMatch defaultM = new OFMatch();
+
+		List<OFInstruction> inst = new ArrayList<OFInstruction>();
+		inst.add(new OFInstructionGotoTable(this.l3RoutingApp.getTable()));
+
+		SwitchCommands.installRule(
+			sw,
+			tlb,
+			(short)0,
+			defaultM,
+			inst
+		);
 	}
 	
 	/**
@@ -144,6 +204,117 @@ public class LoadBalancer implements IFloodlightModule, IOFSwitchListener,
 	 * @param cntx the Floodlight context in which the message should be handled
 	 * @return indication whether another module should also process the packet
 	 */
+
+	private void buildConnRules(IOFSwitch sw,
+				LoadBalancerInstance instance,
+				int cIP,
+				short cPort,
+				int backendIP,
+				byte[] backendMAC,
+				short sPort)
+	{
+		// client -> VIP becomes client -> backend server
+		byte tlb = this.table;
+		short p = (short)(SwitchCommands.DEFAULT_PRIORITY + 1);
+		// create match condition for packets from client to virtual IP
+		OFMatch cToS = new OFMatch();
+		cToS.setDataLayerType(Ethernet.TYPE_IPv4);
+		cToS.setNetworkProtocol(IPv4.PROTOCOL_TCP);
+		cToS.setNetworkSource(cIP);
+		cToS.setNetworkDestination(instance.getVirtualIP());
+		cToS.setTransportSource(IPv4.PROTOCOL_TCP, cPort);
+		cToS.setTransportDestination(IPv4.PROTOCOL_TCP, sPort);
+
+		// rewrites the packet destination from the virtual service to
+		// the selected real backend host
+		List<OFAction> cAction = new ArrayList<OFAction>();
+		cAction.add(new OFActionSetField(OFOXMFieldType.ETH_DST, backendMAC));
+		cAction.add(new OFActionSetField(OFOXMFieldType.IPV4_DST, backendIP));
+
+		List<OFInstruction> cInst = new ArrayList<OFInstruction>();
+		cInst.add(new OFInstructionApplyActions(cAction));
+		cInst.add(new OFInstructionGotoTable(this.l3RoutingApp.getTable()));
+
+		SwitchCommands.installRule(
+			sw,
+			tlb,
+			p,
+			cToS,
+			cInst,
+			SwitchCommands.NO_TIMEOUT,
+			IDLE_TIMEOUT
+		);
+
+		// backend -> client becomes VIP -> client
+		OFMatch sToC = new OFMatch();
+		sToC.setDataLayerType(Ethernet.TYPE_IPv4);
+		sToC.setNetworkProtocol(IPv4.PROTOCOL_TCP);
+		sToC.setTransportSource(IPv4.PROTOCOL_TCP, sPort);
+		sToC.setTransportDestination(IPv4.PROTOCOL_TCP, cPort);
+		sToC.setNetworkSource(backendIP);
+		sToC.setNetworkDestination(cIP);
+
+		// Hides backend server
+		// The response to the client looks like coming from virtual IP/MAC
+		List<OFAction> sAction = new ArrayList<OFAction>();
+		sAction.add(new OFActionSetField(OFOXMFieldType.ETH_SRC, instance.getVirtualMAC()));
+		sAction.add(new OFActionSetField(OFOXMFieldType.IPV4_SRC, instance.getVirtualIP()));
+
+		List<OFInstruction> sInst = new ArrayList<OFInstruction>();
+		sInst.add(new OFInstructionApplyActions(sAction));
+		sInst.add(new OFInstructionGotoTable(this.l3RoutingApp.getTable()));
+
+		// p (SwitchCommands.DEFAULT_PRIORITY + 1)
+		// the connection-specific rules have higher priority than "send TCP-to-VIP" rule
+		SwitchCommands.installRule(
+			sw,
+			tlb,
+			p,
+			sToC,
+			sInst,
+			SwitchCommands.NO_TIMEOUT,
+			IDLE_TIMEOUT
+		);
+	}
+
+
+	// send TCP reset packet back to the client
+	private void resetTCP(IOFSwitch sw, OFPacketIn pktIn, Ethernet ethPkt,
+			IPv4 ipPkt, TCP tcpPkt, LoadBalancerInstance instance)
+	{
+		// Create a new TCP packet for reset response
+		TCP tcpR = new TCP();
+
+		// Swap TCP ports
+		tcpR.setSourcePort(tcpPkt.getDestinationPort());
+		tcpR.setDestinationPort(tcpPkt.getSourcePort());
+		tcpR.setSequence(tcpPkt.getAcknowledge());
+		tcpR.setAcknowledge(tcpPkt.getSequence() + 1);
+		// 0x04: RST, 0x10: ACK
+		tcpR.setFlags((short)(0x04 | 0x10));
+		tcpR.setWindowSize((short)0);
+
+		// Create the IP packet
+		// Source: Virtual IP, Destination: Original Client
+		IPv4 ipR = new IPv4();
+		ipR.setSourceAddress(instance.getVirtualIP());
+		ipR.setDestinationAddress(ipPkt.getSourceAddress());
+		ipR.setTtl((byte)64);
+		ipR.setProtocol(IPv4.PROTOCOL_TCP);
+		ipR.setPayload(tcpR);
+
+		// Create the Ethernet Frame
+		// Source MAC: Virtual MAC, Destination: Client's MAC
+		Ethernet ethR = new Ethernet();
+		ethR.setEtherType(Ethernet.TYPE_IPv4);
+		ethR.setSourceMACAddress(instance.getVirtualMAC());
+		ethR.setDestinationMACAddress(ethPkt.getSourceMACAddress());
+		ethR.setPayload(ipR);
+
+		SwitchCommands.sendPacket(sw, (short)pktIn.getInPort(), ethR);
+	}
+
+
 	@Override
 	public net.floodlightcontroller.core.IListener.Command receive(
 			IOFSwitch sw, OFMessage msg, FloodlightContext cntx) 
@@ -158,16 +329,103 @@ public class LoadBalancer implements IFloodlightModule, IOFSwitchListener,
 		ethPkt.deserialize(pktIn.getPacketData(), 0,
 				pktIn.getPacketData().length);
 		
-		/*********************************************************************/
-		/* TODO: Send an ARP reply for ARP requests for virtual IPs; for TCP */
-		/*       SYNs sent to a virtual IP, select a host and install        */
-		/*       connection-specific rules to rewrite IP and MAC addresses;  */
-		/*       for all other TCP packets sent to a virtual IP, send a TCP  */
-		/*       reset; ignore all other packets                             */
+		if (ethPkt.getEtherType() == Ethernet.TYPE_ARP)
+		{
+			ARP arpPkt = (ARP) ethPkt.getPayload();
+
+			// if the requested IP is one of the virtual IPs
+			if (arpPkt.getOpCode() != ARP.OP_REQUEST)
+			{
+				return Command.CONTINUE;
+			}
+
+			// if the ARP request is asking for a virtual IP
+			// the controller builds an ARP reply using the virtual MAC address
+			int targetIP = IPv4.toIPv4Address(arpPkt.getTargetProtocolAddress());
+			LoadBalancerInstance instance = this.instances.get(targetIP);
+
+			if (instance == null)
+			{
+				return Command.CONTINUE;
+			}
+
+			ARP arpR = new ARP();
+			arpR.setHardwareType(ARP.HW_TYPE_ETHERNET);
+			arpR.setProtocolType(ARP.PROTO_TYPE_IP);
+			arpR.setHardwareAddressLength((byte) Ethernet.DATALAYER_ADDRESS_LENGTH);
+			arpR.setProtocolAddressLength((byte) 4);
+			arpR.setOpCode(ARP.OP_REPLY);
+			arpR.setSenderHardwareAddress(instance.getVirtualMAC());
+			arpR.setSenderProtocolAddress(arpPkt.getTargetProtocolAddress());
+			arpR.setTargetHardwareAddress(arpPkt.getSenderHardwareAddress());
+			arpR.setTargetProtocolAddress(arpPkt.getSenderProtocolAddress());
+
+			Ethernet ethR = new Ethernet();
+			ethR.setEtherType(Ethernet.TYPE_ARP);
+			ethR.setSourceMACAddress(instance.getVirtualMAC());
+			ethR.setDestinationMACAddress(ethPkt.getSourceMACAddress());
+			ethR.setPayload(arpR);
+
+			SwitchCommands.sendPacket(sw, (short)pktIn.getInPort(), ethR);
+			return Command.STOP;
+		}
+
+		if (ethPkt.getEtherType() != Ethernet.TYPE_IPv4)
+		{
+			return Command.CONTINUE;
+		}
+
+		IPv4 ipPkt = (IPv4) ethPkt.getPayload();
+
+		if (ipPkt.getProtocol() != IPv4.PROTOCOL_TCP)
+		{
+			return Command.CONTINUE;
+		}
+
+		TCP tcpPkt = (TCP) ipPkt.getPayload();
+
+		LoadBalancerInstance instance = this.instances.get(ipPkt.getDestinationAddress());
+
+		if (instance == null)
+		{
+			return Command.CONTINUE;
+		}
+
+		short flg = tcpPkt.getFlags();
+		boolean isSyn = (flg & TCP_FLAG_SYN) != 0;
+
+		if (!isSyn)
+		{
+			resetTCP(sw, pktIn, ethPkt, ipPkt, tcpPkt, instance);
+			return Command.STOP;
+		}
+
+		int backendIP = instance.getNextHostIP();
+		byte[] backendMAC = this.getHostMACAddress(backendIP);
 		
-		/*********************************************************************/
-		
-		return Command.CONTINUE;
+		// log.info("Check Backend " + backendIP);
+
+		if (backendMAC == null)
+		{
+			return Command.STOP;
+		}
+
+		int cIP = ipPkt.getSourceAddress();
+		short cPort = tcpPkt.getSourcePort();
+		short sPort = tcpPkt.getDestinationPort();
+
+		// next: install rewrite rules
+		buildConnRules(
+			sw,
+			instance,
+			cIP,
+			cPort,
+			backendIP,
+			backendMAC,
+			sPort
+		);
+
+		return Command.STOP;
 	}
 	
 	/**
